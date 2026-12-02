@@ -2,16 +2,6 @@ import cv2
 import numpy as np
 import matplotlib.pyplot as plt
 
-
-# --- Parámetros --------------------------------------------------------------
-
-K_TOPHAT = 15                   
-UMBRALES = range(30, 200, 5)
-ALTO_MIN, ALTO_MAX = 8, 30   
-AREA_MIN = 15                   
-RA_MIN, RA_MAX = 1.5, 3.0      
-
-
 # --- Funciones ---------------------------------------------------------------
 
 def imshow(img, new_fig=True, title=None, color_img=False, blocking=False, colorbar=False, ticks=False):
@@ -35,28 +25,30 @@ def imshow(img, new_fig=True, title=None, color_img=False, blocking=False, color
     if new_fig:
         plt.show(block=blocking)
 
-
 def candidatos_caracteres(img_bin):
     """
     Busca los objetos de una imagen binaria que tienen forma de caracter.
+    Se filtra por la relación de aspecto Alto/Ancho de info_patentes.txt. 
+    Los objetos sueltos que no son caracteres se descartan después
+    en caracteres_patente (no tienen 5 vecinos parecidos).
 
     Recibe:
         img_bin : imagen binaria (0 / 255).
     Devuelve:
         candidatos : lista de tuplas (x, y, ancho, alto) de cada objeto con forma de caracter.
     """
+    RA_MIN = 1.5 
+    RA_MAX = 3.0
     num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(img_bin, connectivity=8, ltype=cv2.CV_32S)
     candidatos = []
-    for i in range(1, num_labels):         
+    for i in range(1, num_labels):
         x = stats[i, cv2.CC_STAT_LEFT]
         y = stats[i, cv2.CC_STAT_TOP]
         w = stats[i, cv2.CC_STAT_WIDTH]
         h = stats[i, cv2.CC_STAT_HEIGHT]
-        a = stats[i, cv2.CC_STAT_AREA]
-        if ALTO_MIN <= h <= ALTO_MAX and a >= AREA_MIN and RA_MIN <= h/w <= RA_MAX:
+        if RA_MIN <= h/w <= RA_MAX:
             candidatos.append((int(x), int(y), int(w), int(h)))
     return candidatos
-
 
 def caracteres_patente(candidatos):
     """
@@ -81,10 +73,12 @@ def caracteres_patente(candidatos):
             caracteres.append((x, y, w, h))
     return sorted(caracteres)                  
 
-
 def detectar_patente(img_gray):
     """
     PUNTO A: detecta la patente.
+    El tamaño del kernel del Top-Hat no se fija a mano sino que se prueban kernels desde el 10% del
+    alto de la imagen hacia abajo, y para cada uno todos los umbrales, hasta encontrar
+    exactamente 6 caracteres.
 
     Recibe:
         img_gray : imagen en escala de grises.
@@ -94,26 +88,27 @@ def detectar_patente(img_gray):
         umbral     : umbral con el que se encontró la patente (None si no se encontró).
         rect       : rectángulo de la patente (x, y, ancho, alto) (None si no se encontró).
     """
-    
-    se = cv2.getStructuringElement(cv2.MORPH_RECT, (K_TOPHAT, K_TOPHAT))
-    img_tophat = cv2.morphologyEx(img_gray, kernel=se, op=cv2.MORPH_TOPHAT)
+    k_max = img_gray.shape[0] // 10             
+    if k_max % 2 == 0:
+        k_max = k_max - 1                       
 
-    
-    for umbral in UMBRALES:
-        _, img_bin = cv2.threshold(img_tophat, umbral, 255, cv2.THRESH_BINARY)
-        caracteres = caracteres_patente(candidatos_caracteres(img_bin))
-        if len(caracteres) == 6:
-            
-            x_ini = caracteres[0][0]
-            x_fin = caracteres[5][0] + caracteres[5][2]
-            y_ini = min([c[1] for c in caracteres])
-            y_fin = max([c[1] + c[3] for c in caracteres])
-            margen = caracteres[0][3] // 2          
-            rect = (x_ini - margen, y_ini - margen, (x_fin - x_ini) + 2*margen, (y_fin - y_ini) + 2*margen)
-            return img_tophat, img_bin, umbral, rect
+    for k_tophat in range(k_max, 2, -2):       
+        se = cv2.getStructuringElement(cv2.MORPH_RECT, (k_tophat, k_tophat))
+        img_tophat = cv2.morphologyEx(img_gray, kernel=se, op=cv2.MORPH_TOPHAT)
+
+        for umbral in range(30, 200, 5):
+            _, img_bin = cv2.threshold(img_tophat, umbral, 255, cv2.THRESH_BINARY)
+            caracteres = caracteres_patente(candidatos_caracteres(img_bin))
+            if len(caracteres) == 6:
+                x_ini = caracteres[0][0]
+                x_fin = caracteres[5][0] + caracteres[5][2]
+                y_ini = min([c[1] for c in caracteres])
+                y_fin = max([c[1] + c[3] for c in caracteres])
+                margen = caracteres[0][3] // 2
+                rect = (x_ini - margen, y_ini - margen, (x_fin - x_ini) + 2*margen, (y_fin - y_ini) + 2*margen)
+                return img_tophat, img_bin, umbral, rect
 
     return img_tophat, img_bin, None, None
-
 
 def segmentar_caracteres(img_bin, rect):
     """
